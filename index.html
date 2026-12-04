@@ -9,25 +9,37 @@
 <body>
 
   <header>
-    <div class="logo">
-      <img src="assets/img/logo.png" alt="Logo PetThinks" class="logo-img" onerror="this.src='https://via.placeholder.com/40?text=PT'">
-      <span>PetThinks</span>
+    <div class="header-top">
+      <div class="logo" onclick="goHome()" title="Volver al inicio" role="button" tabindex="0">
+        <img src="https://rxbahesehorscvahxxbk.supabase.co/storage/v1/object/public/Mascotas/logo.png" alt="Logo PetThinks" class="logo-img" onerror="this.src='https://via.placeholder.com/40?text=PT'">
+        <span>PetThinks</span>
+      </div>
+
+      <button id="mobileMenuBtn" class="btn-hamburger" onclick="toggleMobileMenu()" aria-label="Abrir menú">
+        ☰
+      </button>
     </div>
 
-    <button id="themeToggle" class="btn-theme-toggle" onclick="toggleDarkMode()" title="Cambiar tema">
-      🌙 <span class="theme-text">Oscuro</span>
-    </button>
+    <div class="header-actions">
+      <button id="themeToggle" class="btn-theme-toggle" onclick="toggleDarkMode()" title="Cambiar tema">
+        🌙 <span class="theme-text">Oscuro</span>
+      </button>
 
-    <div class="search-bar">
-      <input type="text" placeholder="Buscar síntomas, vacunación, alimentos..." id="globalSearch" onkeyup="searchCards()">
-      <button onclick="switchView('healthView')">Buscar</button>
+      <div class="search-bar">
+        <input type="text" placeholder="Buscar síntomas, vacunación, alimentos..." id="globalSearch" onkeyup="searchCards()">
+        <button onclick="switchView('healthView')">Buscar</button>
+      </div>
+
+      <button id="headerProfileBtn" class="btn-header-profile" onclick="switchView('accountView')" title="Mi Cuenta / Perfil">
+        <span id="headerAvatar" class="header-avatar">👤</span>
+        <span id="headerProfileText" class="header-profile-text">Iniciar Sesión</span>
+      </button>
     </div>
   </header>
 
-  <nav>
-    <button class="nav-btn active" onclick="switchView('healthView', this)">Consulta de Salud</button>
-    <button class="nav-btn" onclick="switchView('gameView', this)">Minijuego Educativo</button>
-    <button class="nav-btn" id="accountNavBtn" onclick="switchView('accountView', this)">Mi Cuenta / Iniciar Sesión</button>
+  <nav id="mainNav">
+    <button class="nav-btn active" data-view="healthView" onclick="switchView('healthView', this)">Consulta de Salud</button>
+    <button class="nav-btn" data-view="gameView" onclick="switchView('gameView', this)">Minijuego Educativo</button>
   </nav>
 
   <main>
@@ -36,7 +48,7 @@
       <p style="margin-bottom: 1rem; color: #718096;">Filtra por tipo de mascota</p>
       
       <div class="filter-group">
-        <button class="btn-filter active" onclick="filterSpecies('all', this)">Todos</button>
+        <button class="btn-filter active" id="filterAllBtn" onclick="filterSpecies('all', this)">Todos</button>
         <button class="btn-filter" onclick="filterSpecies('perro', this)">🐶 Perros</button>
         <button class="btn-filter" onclick="filterSpecies('gato', this)">🐱 Gatos</button>
         <button class="btn-filter" id="favFilterBtn" onclick="filterSpecies('favoritos', this)">❤️ Mis Favoritos</button>
@@ -47,11 +59,16 @@
     </section>
 
     <section id="gameView" class="view">
-      <div class="game-box">
+      <div class="game-mode-tabs">
+        <button class="btn-game-tab active" id="tabQuizBtn" onclick="switchGameMode('quiz')">❓ Trivia Veterinaria</button>
+        <button class="btn-game-tab" id="tabMemoryBtn" onclick="switchGameMode('memory')">🃏 Memorama Animal</button>
+      </div>
+
+      <div id="quizGamePanel" class="game-box">
         <h2>🎮 Minijuego: Tenencia Responsable</h2>
         <p>Aprende jugando cómo cuidar a tu mascota de manera adecuada.</p>
         <div id="quizSpeciesBadge" class="quiz-badge">Modo: Todas las mascotas (Perros y Gatos)</div>
-        <hr style="margin: 1rem 0; border: none; border-top: 1px solid #e2e8f0;">
+        <hr style="margin: 1rem 0; border: none; border-top: 1px solid var(--border-color);">
         
         <div id="quizContainer">
           <p id="quizQuestion" style="font-size: 1.1rem; font-weight: bold; margin-bottom: 1rem;"></p>
@@ -61,10 +78,23 @@
 
         <button class="btn-filter active" style="margin-top: 1.5rem;" onclick="loadRandomQuestion()">Siguiente Pregunta ➔</button>
       </div>
+
+      <div id="memoryGamePanel" class="game-box memory-box" style="display: none;">
+        <h2>🃏 Memorama de Mascotas</h2>
+        <p>Encuentra todas las parejas de animales al azar y gana <strong>+20 puntos</strong>.</p>
+        
+        <div class="memory-stats">
+          <span class="quiz-badge" id="memoryMoves">Movimientos: 0</span>
+          <span class="quiz-badge" id="memoryPairs">Parejas: 0 / 6</span>
+        </div>
+
+        <div id="memoryGrid" class="memory-grid"></div>
+
+        <button class="btn-filter active" style="margin-top: 1.5rem;" onclick="initMemoryGame()">🔄 Reiniciar con Nuevas Fotos</button>
+      </div>
     </section>
 
     <section id="accountView" class="view">
-      
       <div id="loginBox" class="form-box">
         <h2 style="text-align: center; color: var(--primary); margin-bottom: 1rem;">Iniciar Sesión</h2>
         <form onsubmit="handleLogin(event)">
@@ -141,7 +171,7 @@
         </div>
 
         <div class="form-group" style="margin-bottom: 1.5rem;">
-          <label for="changeProfilePet">Cambiar mascota para personalizar preguntas del minijuego:</label>
+          <label for="changeProfilePet">Cambiar mascota para personalizar preguntas y memorama:</label>
           <select id="changeProfilePet" class="form-select" onchange="updateUserPetPreference(this.value)">
             <option value="Perro">🐶 Solo Perros</option>
             <option value="Gato">🐱 Solo Gatos</option>
@@ -161,6 +191,15 @@
     <div class="modal-content" onclick="event.stopPropagation()">
       <button class="modal-close" onclick="closeModal()">×</button>
       <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <div id="customAlertModal" class="modal-overlay" onclick="closeCustomAlert(event)">
+    <div class="custom-alert-box" onclick="event.stopPropagation()">
+      <div id="customAlertIcon" class="custom-alert-icon">🐾</div>
+      <h3 id="customAlertTitle" class="custom-alert-title">PetThinks</h3>
+      <p id="customAlertMessage" class="custom-alert-message"></p>
+      <button class="btn-filter active custom-alert-btn" onclick="closeCustomAlert()">Entendido</button>
     </div>
   </div>
 

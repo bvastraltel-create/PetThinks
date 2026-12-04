@@ -1,4 +1,6 @@
-const API_URL = '/api';
+const SUPABASE_URL = 'https://rxbahesehorscvahxxbk.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_jnhyYFXgG-bJJFLRCq5LrA_ik5EV9I6';
+
 const CARDS_PER_PAGE = 12;
 
 let allCardsData = [];
@@ -7,10 +9,49 @@ let currentPage = 1;
 let quizQuestions = [];
 let currentUser = null;
 
+let memoryFlippedCards = [];
+let memoryMatchedPairs = 0;
+let memoryMoves = 0;
+let memoryLockBoard = false;
+
+function showCustomAlert(message, title = 'PetThinks', icon = '🐾') {
+  document.getElementById('customAlertTitle').innerText = title;
+  document.getElementById('customAlertMessage').innerText = message;
+  document.getElementById('customAlertIcon').innerText = icon;
+  document.getElementById('customAlertModal').classList.add('active');
+}
+
+function closeCustomAlert(event) {
+  if (!event || event.target.id === 'customAlertModal' || event.target.classList.contains('custom-alert-btn')) {
+    document.getElementById('customAlertModal').classList.remove('active');
+  }
+}
+
+async function supabaseRequest(endpoint, method = 'GET', body = null) {
+  const options = {
+    method,
+    headers: {
+      'apikey': SUPABASE_ANON_KEY,
+      'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+      'Content-Type': 'application/json',
+      'Prefer': 'return=representation'
+    }
+  };
+  if (body) options.body = JSON.stringify(body);
+
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${endpoint}`, options);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.message || 'Error en la petición a Supabase');
+  }
+  return data;
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   const savedUser = localStorage.getItem('petthinks_user');
   if (savedUser) {
     currentUser = JSON.parse(savedUser);
+    await syncUserFavoritesFromDB();
     checkUserSession();
   }
 
@@ -24,6 +65,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 });
 
+function goHome() {
+  const searchInput = document.getElementById('globalSearch');
+  if (searchInput) searchInput.value = '';
+
+  const allBtn = document.getElementById('filterAllBtn');
+  filterSpecies('all', allBtn);
+
+  const healthNavBtn = document.querySelector('nav button[data-view="healthView"]');
+  switchView('healthView', healthNavBtn);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function toggleMobileMenu() {
+  const nav = document.getElementById('mainNav');
+  if (nav) nav.classList.toggle('mobile-open');
+}
 
 function toggleDarkMode() {
   const isDark = document.body.classList.toggle('dark-theme');
@@ -143,6 +200,22 @@ function renderPaginationControls(totalPages) {
   paginationEl.appendChild(nextBtn);
 }
 
+async function syncUserFavoritesFromDB() {
+  if (!currentUser) return;
+  try {
+    const favs = await supabaseRequest(
+      `fichasfavoritas?usuario_id=eq.${currentUser.Usuario_ID}&select=articulo_id,titulo_ficha`
+    );
+    currentUser.favoritos = favs.map(f => ({
+      Articulo_ID: f.articulo_id,
+      Titulo_Ficha: f.titulo_ficha
+    }));
+    saveUserLocally();
+  } catch (e) {
+    console.warn('No se pudieron sincronizar favoritos:', e);
+  }
+}
+
 function isCardFavorite(cardId) {
   if (!currentUser || !Array.isArray(currentUser.favoritos)) return false;
   return currentUser.favoritos.some(f => f.Articulo_ID === cardId);
@@ -152,8 +225,8 @@ async function toggleFavorite(event, cardId, tituloFicha) {
   if (event) event.stopPropagation();
 
   if (!currentUser) {
-    alert('Inicia sesión o regístrate para guardar tus fichas favoritas.');
-    switchView('accountView', document.getElementById('accountNavBtn'));
+    showCustomAlert('Inicia sesión o regístrate para guardar tus fichas favoritas.', 'Acceso requerido', '🔒');
+    switchView('accountView');
     return;
   }
 
@@ -166,39 +239,29 @@ async function toggleFavorite(event, cardId, tituloFicha) {
     currentUser.favoritos.push({ Articulo_ID: cardId, Titulo_Ficha: tituloFicha });
   }
 
-  try {
-    await fetch(`${API_URL}/favorites/toggle`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        usuarioId: currentUser.Usuario_ID,
-        articuloId: cardId,
-        tituloFicha: tituloFicha
-      })
-    });
-  } catch (e) {
-    console.warn('Guardado localmente (servidor SQL no disponible).');
-  }
-
   saveUserLocally();
   renderPaginatedCards();
   updateProfileFavoritesList();
+
+  try {
+    await supabaseRequest('rpc/sp_togglefavorito', 'POST', {
+      p_usuario_id: currentUser.Usuario_ID,
+      p_articulo_id: cardId,
+      p_titulo_ficha: tituloFicha
+    });
+  } catch (e) {
+    console.error('Error al guardar favorito en PostgreSQL:', e);
+  }
 }
 
 async function openDetailModal(id) {
   const item = allCardsData.find(c => c.id === id);
   if (!item) return;
 
-  try {
-    fetch(`${API_URL}/reports/view`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        usuarioId: currentUser ? currentUser.Usuario_ID : null,
-        articuloId: id
-      })
-    });
-  } catch (e) {}
+  supabaseRequest('reportes', 'POST', {
+    usuario_id: currentUser ? currentUser.Usuario_ID : null,
+    articulo_id: id
+  }).catch(() => {});
 
   const highImgSrc = item.imagen_high || item.imagen_low || item.imagen || 'https://via.placeholder.com/600x250?text=PetThinks+HD';
   const isFav = isCardFavorite(item.id);
@@ -211,7 +274,7 @@ async function openDetailModal(id) {
   modalBody.innerHTML = `
     <div style="margin-bottom: 1rem;">
       <img src="${highImgSrc}" class="modal-header-img" alt="${item.raza}">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.8rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.8rem; flex-wrap:wrap; gap:0.5rem;">
         <span class="card-badge">${item.especie.toUpperCase()}</span>
         <button class="btn-filter ${isFav ? 'active' : ''}" onclick="toggleFavorite(event, '${item.id}', '${item.raza.replace(/'/g, "\\'")}'); openDetailModal('${item.id}');">
           ${isFav ? '❤️ Guardada en Favoritos' : '🤍 Guardar en Favoritos'}
@@ -246,6 +309,22 @@ async function openDetailModal(id) {
 function closeModal(event) {
   if (!event || event.target.id === 'detailModal' || event.target.classList.contains('modal-close')) {
     document.getElementById('detailModal').classList.remove('active');
+  }
+}
+
+// Cambiar entre Quiz y Memorama
+function switchGameMode(mode) {
+  const isQuiz = mode === 'quiz';
+  document.getElementById('tabQuizBtn').classList.toggle('active', isQuiz);
+  document.getElementById('tabMemoryBtn').classList.toggle('active', !isQuiz);
+
+  document.getElementById('quizGamePanel').style.display = isQuiz ? 'block' : 'none';
+  document.getElementById('memoryGamePanel').style.display = isQuiz ? 'none' : 'block';
+
+  if (isQuiz) {
+    loadRandomQuestion();
+  } else {
+    initMemoryGame();
   }
 }
 
@@ -321,6 +400,103 @@ function loadRandomQuestion() {
   });
 }
 
+//Memorama animal
+function initMemoryGame() {
+  const grid = document.getElementById('memoryGrid');
+  if (!grid || allCardsData.length === 0) return;
+
+  memoryFlippedCards = [];
+  memoryMatchedPairs = 0;
+  memoryMoves = 0;
+  memoryLockBoard = false;
+
+  document.getElementById('memoryMoves').innerText = 'Movimientos: 0';
+  document.getElementById('memoryPairs').innerText = 'Parejas: 0 / 6';
+
+  let pool = allCardsData.filter(c => c.imagen || c.imagen_low);
+  const petPref = currentUser && currentUser.Mascota_Preferida
+    ? currentUser.Mascota_Preferida.toLowerCase()
+    : 'ambos';
+
+  if (petPref === 'perro' || petPref === 'gato') {
+    const filtered = pool.filter(c => c.especie.toLowerCase() === petPref);
+    if (filtered.length >= 6) pool = filtered;
+  }
+
+  const selected = [...pool].sort(() => Math.random() - 0.5).slice(0, 6);
+  const deck = [...selected, ...selected].sort(() => Math.random() - 0.5);
+
+  grid.innerHTML = '';
+  deck.forEach(animal => {
+    const imgUrl = animal.imagen_low || animal.imagen;
+    const card = document.createElement('div');
+    card.className = 'memory-card';
+    card.dataset.id = animal.id;
+    card.innerHTML = `
+      <div class="memory-card-inner">
+        <div class="memory-front">🐾</div>
+        <div class="memory-back">
+          <img src="${imgUrl}" alt="${animal.raza}">
+          <span>${animal.raza}</span>
+        </div>
+      </div>
+    `;
+    card.onclick = () => flipMemoryCard(card);
+    grid.appendChild(card);
+  });
+}
+
+function flipMemoryCard(card) {
+  if (memoryLockBoard || card.classList.contains('flipped') || card.classList.contains('matched')) {
+    return;
+  }
+
+  card.classList.add('flipped');
+  memoryFlippedCards.push(card);
+
+  if (memoryFlippedCards.length === 2) {
+    memoryMoves++;
+    document.getElementById('memoryMoves').innerText = `Movimientos: ${memoryMoves}`;
+    checkMemoryMatch();
+  }
+}
+
+async function checkMemoryMatch() {
+  const [card1, card2] = memoryFlippedCards;
+  const isMatch = card1.dataset.id === card2.dataset.id;
+
+  if (isMatch) {
+    card1.classList.add('matched');
+    card2.classList.add('matched');
+    memoryFlippedCards = [];
+    memoryMatchedPairs++;
+    document.getElementById('memoryPairs').innerText = `Parejas: ${memoryMatchedPairs} / 6`;
+
+    if (memoryMatchedPairs === 6) {
+      if (currentUser) {
+        await registerQuizAnswer(999, true, 20);
+        showCustomAlert(
+          `¡Completaste el memorama en ${memoryMoves} movimientos! Se sumaron +20 puntos a tu perfil.`,
+          '¡Excelente Memoria!',
+        );
+      } else {
+        showCustomAlert(
+          `¡Completaste el memorama en ${memoryMoves} movimientos! Inicia sesión para acumular puntos en tu perfil.`,
+          '¡Juego Completado!'
+        );
+      }
+    }
+  } else {
+    memoryLockBoard = true;
+    setTimeout(() => {
+      card1.classList.remove('flipped');
+      card2.classList.remove('flipped');
+      memoryFlippedCards = [];
+      memoryLockBoard = false;
+    }, 850);
+  }
+}
+
 async function registerQuizAnswer(preguntaId, esCorrecta, puntos) {
   if (!currentUser) return;
 
@@ -328,36 +504,43 @@ async function registerQuizAnswer(preguntaId, esCorrecta, puntos) {
   currentUser.Nivel_Alcanzado = Math.floor(currentUser.Puntuacion_Total / 50) + 1;
 
   try {
-    const res = await fetch(`${API_URL}/quiz/score`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        usuarioId: currentUser.Usuario_ID,
-        preguntaId,
-        esCorrecta,
-        puntos
-      })
+    const result = await supabaseRequest('rpc/sp_registrarrespuestaquiz', 'POST', {
+      p_usuario_id: currentUser.Usuario_ID,
+      p_pregunta_id: Number(preguntaId) || 0,
+      p_es_correcta: esCorrecta,
+      p_puntos: puntos
     });
-    const data = await res.json();
-    if (data.ok && data.stats) {
-      currentUser.Puntuacion_Total = data.stats.Puntuacion_Total;
-      currentUser.Nivel_Alcanzado = data.stats.Nivel_Alcanzado;
+    if (Array.isArray(result) && result.length > 0) {
+      currentUser.Puntuacion_Total = result[0].puntuacion_total;
+      currentUser.Nivel_Alcanzado = result[0].nivel_alcanzado;
     }
-  } catch (e) {}
+  } catch (e) {
+    console.error('Error al registrar puntaje en PostgreSQL:', e);
+  }
 
   saveUserLocally();
   checkUserSession();
 }
 
-// ============================================================================
-// AUTENTICACIÓN, REGISTRO Y GESTIÓN DE PERFIL
-// ============================================================================
 function switchView(viewId, btn) {
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   document.getElementById(viewId).classList.add('active');
 
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
+  const profileHeaderBtn = document.getElementById('headerProfileBtn');
+  if (profileHeaderBtn) profileHeaderBtn.classList.remove('active');
+
+  if (btn) {
+    btn.classList.add('active');
+  } else if (viewId === 'accountView' && profileHeaderBtn) {
+    profileHeaderBtn.classList.add('active');
+  } else {
+    const matchingNav = document.querySelector(`.nav-btn[data-view="${viewId}"]`);
+    if (matchingNav) matchingNav.classList.add('active');
+  }
+
+  const nav = document.getElementById('mainNav');
+  if (nav) nav.classList.remove('mobile-open');
 
   if (viewId === 'accountView') checkUserSession();
   if (viewId === 'gameView') loadRandomQuestion();
@@ -378,27 +561,34 @@ function saveUserLocally() {
 }
 
 function checkUserSession() {
-  const navBtn = document.getElementById('accountNavBtn');
+  const headerAvatar = document.getElementById('headerAvatar');
+  const headerText = document.getElementById('headerProfileText');
+
   if (currentUser) {
+    const initials = currentUser.Nombre.substring(0, 2).toUpperCase();
+    const firstName = currentUser.Nombre.split(' ')[0];
     const petLabel = currentUser.Mascota_Preferida === 'Perro'
       ? '🐶 Perro'
       : currentUser.Mascota_Preferida === 'Gato'
         ? '🐱 Gato'
         : '🐶🐱 Ambos';
 
-    navBtn.innerText = `Mi Perfil (${currentUser.Nombre})`;
+    if (headerAvatar) headerAvatar.innerText = initials;
+    if (headerText) headerText.innerText = firstName;
+
     document.getElementById('profileName').innerText = currentUser.Nombre;
     document.getElementById('profileEmail').innerText = currentUser.Correo;
     document.getElementById('profilePet').innerText = petLabel;
     document.getElementById('profilePoints').innerText = `⭐ ${currentUser.Puntuacion_Total || 0} pts`;
     document.getElementById('profileLevel').innerText = `🏆 Nivel ${currentUser.Nivel_Alcanzado || 1}`;
-    document.getElementById('profileAvatar').innerText = currentUser.Nombre.substring(0, 2).toUpperCase();
+    document.getElementById('profileAvatar').innerText = initials;
     document.getElementById('changeProfilePet').value = currentUser.Mascota_Preferida || 'Ambos';
 
     updateProfileFavoritesList();
     showAccountSubView('profile');
   } else {
-    navBtn.innerText = 'Mi Cuenta / Iniciar Sesión';
+    if (headerAvatar) headerAvatar.innerText = '👤';
+    if (headerText) headerText.innerText = 'Iniciar Sesión';
     showAccountSubView('login');
   }
 }
@@ -433,32 +623,35 @@ async function handleLogin(e) {
   const contrasena = document.getElementById('loginPassword').value;
 
   try {
-    const res = await fetch(`${API_URL}/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ correo, contrasena })
+    const rows = await supabaseRequest('rpc/sp_loginusuario', 'POST', {
+      p_correo: correo,
+      p_contrasena: contrasena
     });
-    const data = await res.json();
 
-    if (!data.ok) {
-      alert(data.message || 'Credenciales incorrectas');
+    if (!Array.isArray(rows) || rows.length === 0) {
+      showCustomAlert('El correo o la contraseña son incorrectos.', 'Error de acceso', '❌');
       return;
     }
 
-    currentUser = data.user;
+    const u = rows[0];
+    currentUser = {
+      Usuario_ID: u.usuario_id,
+      Nombre: u.nombre,
+      Correo: u.correo,
+      Mascota_Preferida: u.mascota_preferida,
+      Puntuacion_Total: u.puntuacion_total,
+      Nivel_Alcanzado: u.nivel_alcanzado,
+      favoritos: []
+    };
+
+    await syncUserFavoritesFromDB();
+    saveUserLocally();
+    checkUserSession();
+    renderPaginatedCards();
+    showCustomAlert(`¡Bienvenido de nuevo, ${currentUser.Nombre}!`, 'Sesión Iniciada', '🐶');
   } catch (err) {
-    const offlineUsers = JSON.parse(localStorage.getItem('petthinks_offline_users') || '[]');
-    const found = offlineUsers.find(u => u.Correo === correo && u.Contrasena === contrasena);
-    if (!found) {
-      alert('Usuario no encontrado o contraseña incorrecta (Modo Offline).');
-      return;
-    }
-    currentUser = found;
+    showCustomAlert('Error al iniciar sesión: ' + err.message, 'Error', '⚠️');
   }
-
-  saveUserLocally();
-  checkUserSession();
-  renderPaginatedCards();
 }
 
 async function handleRegister(e) {
@@ -469,42 +662,31 @@ async function handleRegister(e) {
   const contrasena = document.getElementById('regPassword').value;
 
   try {
-    const res = await fetch(`${API_URL}/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nombre, correo, contrasena, mascota })
+    const rows = await supabaseRequest('rpc/sp_registrarusuario', 'POST', {
+      p_nombre: nombre,
+      p_correo: correo,
+      p_contrasena: contrasena,
+      p_mascota_preferida: mascota
     });
-    const data = await res.json();
 
-    if (!data.ok) {
-      alert(data.message || 'Error al registrar usuario');
-      return;
-    }
-
-    currentUser = { ...data.user, favoritos: [] };
-  } catch (err) {
-    const offlineUsers = JSON.parse(localStorage.getItem('petthinks_offline_users') || '[]');
-    if (offlineUsers.some(u => u.Correo === correo)) {
-      alert('Este correo ya está registrado.');
-      return;
-    }
+    const u = rows[0];
     currentUser = {
-      Usuario_ID: Date.now(),
-      Nombre: nombre,
-      Correo: correo,
-      Contrasena: contrasena,
-      Mascota_Preferida: mascota,
-      Puntuacion_Total: 0,
-      Nivel_Alcanzado: 1,
+      Usuario_ID: u.usuario_id,
+      Nombre: u.nombre,
+      Correo: u.correo,
+      Mascota_Preferida: u.mascota_preferida,
+      Puntuacion_Total: u.puntuacion_total,
+      Nivel_Alcanzado: u.nivel_alcanzado,
       favoritos: []
     };
-    offlineUsers.push(currentUser);
-    localStorage.setItem('petthinks_offline_users', JSON.stringify(offlineUsers));
-  }
 
-  saveUserLocally();
-  checkUserSession();
-  renderPaginatedCards();
+    saveUserLocally();
+    checkUserSession();
+    renderPaginatedCards();
+    showCustomAlert(`¡Cuenta creada con éxito! Bienvenido a PetThinks, ${currentUser.Nombre}.`, 'Registro Exitoso', '🎉');
+  } catch (err) {
+    showCustomAlert(err.message || 'Error al registrar usuario.', 'Error de Registro', '⚠️');
+  }
 }
 
 async function updateUserPetPreference(nuevaMascota) {
@@ -512,19 +694,19 @@ async function updateUserPetPreference(nuevaMascota) {
   currentUser.Mascota_Preferida = nuevaMascota;
 
   try {
-    await fetch(`${API_URL}/user/pet`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        usuarioId: currentUser.Usuario_ID,
-        mascota: nuevaMascota
-      })
+    await supabaseRequest('rpc/sp_actualizarmascota', 'POST', {
+      p_usuario_id: currentUser.Usuario_ID,
+      p_mascota_preferida: nuevaMascota
     });
-  } catch (e) {}
+  } catch (e) {
+    console.error('Error al actualizar mascota:', e);
+  }
 
   saveUserLocally();
   checkUserSession();
   loadRandomQuestion();
+  initMemoryGame();
+  showCustomAlert(`Preferencia actualizada a: ${nuevaMascota}.`, 'Perfil Actualizado', '✅');
 }
 
 function handleLogout() {
@@ -532,11 +714,9 @@ function handleLogout() {
   saveUserLocally();
   checkUserSession();
   renderPaginatedCards();
+  showCustomAlert('Has cerrado sesión correctamente.', 'Hasta pronto', '👋');
 }
 
-// ============================================================================
-// FILTROS Y BÚSQUEDA
-// ============================================================================
 function filterSpecies(species, btn) {
   document.querySelectorAll('.filter-group .btn-filter').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
@@ -546,7 +726,7 @@ function filterSpecies(species, btn) {
     filteredCardsData = [...allCardsData];
   } else if (species === 'favoritos') {
     if (!currentUser) {
-      alert('Inicia sesión para ver tus fichas favoritas.');
+      showCustomAlert('Inicia sesión para ver tus fichas favoritas.', 'Acceso requerido', '❤️');
       filteredCardsData = [];
     } else {
       const favIds = (currentUser.favoritos || []).map(f => f.Articulo_ID);
